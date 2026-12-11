@@ -17,6 +17,10 @@
 
 COMPOSE_PROJECT="termix"
 
+# Shared data-directory resolution and legacy-volume helpers
+# (fallback order documented in cmd/data_dir.sh).
+. "$(dirname "$0")/data_dir.sh"
+
 # The app center always starts this project with "-p termix", so the
 # compose project label is "termix".  The old uninstall script used a bare
 # "docker compose down" inside the docker/ directory, which derives the
@@ -100,10 +104,37 @@ if command -v docker >/dev/null 2>&1; then
         log "termix: removed leftover network"
     fi
 
-    # 4) The data volume is deliberately kept here.  install_init runs
-    #    before the install wizard exists, so there is no purge flag at
-    #    this point; a reinstall must keep the user's Termix data.
-    #    Purging is handled by cmd/uninstall_init.
+fi
+
+# 4) Migrate data from the legacy Docker named volume into the app data
+#    directory (/vol{n}/@appdata/<app>).  install_init runs before the
+#    install wizard exists, so there is no purge flag at this point; a
+#    reinstall must keep the user's Termix data, which is why the copy
+#    only happens when the target directory is still empty.  Purging is
+#    handled by cmd/uninstall_init.
+DATA_DIR="$(resolve_data_dir 2>/dev/null || true)"
+if [ -z "$DATA_DIR" ]; then
+    log "termix: could not determine the data directory; skipping legacy data migration"
+else
+    LEGACY="$(legacy_volume_mountpoint 2>/dev/null || true)"
+    mkdir -p "$DATA_DIR" 2>/dev/null || true
+    if [ -n "$LEGACY" ] && [ -d "$LEGACY" ]; then
+        if [ -z "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+            cp -a "$LEGACY/." "$DATA_DIR/" 2>/dev/null || true
+            log "termix: migrated legacy volume data into $DATA_DIR"
+        else
+            log "termix: $DATA_DIR already holds data; legacy volume left untouched"
+        fi
+        if id -u docker-termix >/dev/null 2>&1 && getent group docker-termix >/dev/null 2>&1; then
+            chown -R docker-termix:docker-termix "$DATA_DIR" 2>/dev/null || true
+        fi
+        chmod 700 "$DATA_DIR" 2>/dev/null || true
+        docker volume rm termix_termix-data >/dev/null 2>&1 || \
+            log "termix: could not remove the legacy volume termix_termix-data"
+    else
+        log "termix: no legacy volume found; using a fresh data directory"
+        chmod 700 "$DATA_DIR" 2>/dev/null || true
+    fi
 fi
 
 # 5) Drop the stale compose registration from the Docker panel config.

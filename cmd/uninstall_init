@@ -13,9 +13,9 @@
 
 # The uninstall wizard (wizard/uninstall) offers "delete all data".
 # The wizard field is passed to this script as wizard_purge_data.
-# Unchecked (default): keep the Docker volume termix-data so reinstalling
-# restores the user's servers, credentials and tunnel history.
-# Checked: remove the volume as well (irreversible).
+# Unchecked (default): keep the data directory (/vol{n}/@appdata/<app>)
+# so reinstalling restores the user's servers, credentials and tunnel
+# history.  Checked: remove the data directory as well (irreversible).
 # The uninstall wizard value is exported as an environment variable
 # named after the wizard field (same mechanism as the install wizard
 # fields, which are visible as wizard_default_port / wizard_default_v6
@@ -31,6 +31,10 @@ for name in wizard_purge_data wizard_delete_data; do
         break
     fi
 done
+
+# Shared data-directory resolution and legacy-volume helpers
+# (fallback order documented in cmd/data_dir.sh).
+. "$(dirname "$0")/data_dir.sh"
 
 log() {
     if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
@@ -71,17 +75,22 @@ if command -v docker >/dev/null 2>&1; then
         docker network rm $NETWORKS >/dev/null 2>&1 || true
     fi
 
-    # Purge: remove the data volume as well.  "compose down -v" is not
-    # enough on its own, because it only removes volumes it still knows
-    # about; remove by compose label and by the "<project>_<volume>"
-    # naming scheme as well.
+    # Purge: remove the data directory and any legacy named volume.
+    # Only the exact legacy volume name is targeted, so volumes of other
+    # applications are never touched.
     if [ "$PURGE" = "true" ]; then
-        VOLUMES=$(docker volume ls -q --filter "label=com.docker.compose.project=termix" 2>/dev/null || true)
-        VOLUMES="$VOLUMES $(docker volume ls -q --filter "name=^termix_termix-data$" 2>/dev/null || true)"
-        VOLUMES=$(echo $VOLUMES | tr ' ' '\n' | grep -v '^$' | sort -u)
-        if [ -n "$VOLUMES" ]; then
+        DATA_DIR="$(resolve_data_dir 2>/dev/null || true)"
+        if [ -n "$DATA_DIR" ] && [ -d "$DATA_DIR" ]; then
+            rm -rf "$DATA_DIR"
+            log "termix: removed data directory $DATA_DIR"
+        else
+            log "termix: could not locate the data directory; please check /vol*/@appdata/termix manually"
+        fi
+        LEGACY_VOLUMES="$(docker volume ls -q --filter "name=^termix_termix-data$" 2>/dev/null || true)"
+        if [ -n "$LEGACY_VOLUMES" ]; then
             # shellcheck disable=SC2086
-            docker volume rm $VOLUMES >/dev/null 2>&1 || true
+            docker volume rm $LEGACY_VOLUMES >/dev/null 2>&1 || true
+            log "termix: removed legacy volume termix_termix-data"
         fi
     fi
 fi

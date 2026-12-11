@@ -8,31 +8,5 @@
                 "path": "docker"
             }
         ]
-    },
-    "data-share":
-    {
-        "shares":
-        [
-            {
-                "name": "termix",
-                "permission":
-                {
-                    "rw":
-                    [
-                        "docker-termix"
-                    ]
-                }
-            },
-            {
-                "name": "termix/data",
-                "permission":
-                {
-                    "rw":
-                    [
-                        "docker-termix"
-                    ]
-                }
-            }
-        ]
     }
 }

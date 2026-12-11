@@ -18,7 +18,7 @@
           }
         ],
         "initValue": "false",
-        "helpText": "Termix 的数据保存在 Docker 数据卷 termix-data 中，包含服务器列表、SSH 凭据和隧道记录。选择删除后该数据卷会被一并清除，无法恢复。"
+        "helpText": "Termix 的数据保存在应用运行时数据目录（/vol1/@appdata/termix）中，包含服务器列表、SSH 凭据和隧道记录。选择删除后该目录会被一并清除，无法恢复。"
       }
     ]
   }

@@ -6,7 +6,10 @@ services:
     ports:
       - "${wizard_default_port:-7790}:8080"
     volumes:
-      - termix-data:/app/data
+      # TRIM_PKGVAR is injected by fnOS at install time and points at the
+      # app runtime data directory (/vol{n}/@appdata/<app>); the fallback
+      # covers single-volume devices where the variable is not injected.
+      - "${TRIM_PKGVAR:-/vol1/@appdata/termix}:/app/data"
     environment:
       PORT: "8080"
     depends_on:
@@ -22,10 +25,6 @@ services:
       - "4822:4822"
     networks:
       - termix-net
-
-volumes:
-  termix-data:
-    driver: local
 
 networks:
   termix-net:
