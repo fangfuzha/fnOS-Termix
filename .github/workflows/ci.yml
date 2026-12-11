@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FNPACK_VERSION: 1.3.4
+  # sha256 实测自 https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64（4960440 字节）
+  FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
+
+jobs:
+  build-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore cached fnpack
+        id: cache-fnpack
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fnpack
+          key: fnpack-${{ env.FNPACK_VERSION }}-linux-amd64
+
+      - name: Download fnpack (linux-amd64)
+        if: steps.cache-fnpack.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --connect-timeout 30 -o "$RUNNER_TEMP/fnpack" \
+            "https://static2.fnnas.com/fnpack/fnpack-${FNPACK_VERSION}-linux-amd64"
+
+      - name: Prepare fnpack
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/fnpack"
+
+      - name: Verify fnpack checksum
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$FNPACK_SHA256" "$RUNNER_TEMP/fnpack" | sha256sum -c -
+
+      - name: Shell syntax check (cmd/)
+        run: |
+          set -euo pipefail
+          for f in cmd/*; do
+            [ -f "$f" ] || continue
+            bash -n "$f" || { echo "::error::$f has shell syntax errors"; exit 1; }
+          done
+
+      - name: Build unsigned fpk
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fnpack" build --directory . --nosign
+
+      - name: Verify package structure
+        run: |
+          set -euo pipefail
+          LIST=$(tar -tzf termix.fpk)
+          echo "$LIST" | grep -q 'manifest' || { echo "::error::manifest missing in termix.fpk"; exit 1; }
+          echo "$LIST" | grep -q 'app.tgz' || { echo "::error::app.tgz missing in termix.fpk"; exit 1; }
+          if echo "$LIST" | grep -q 'META-INF/'; then
+            echo "::error::META-INF/ present in unsigned package"
+            exit 1
+          fi
+
+      - name: Upload unsigned fpk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: termix-fpk-nosign
+          path: termix.fpk
+          if-no-files-found: error
+          retention-days: 7

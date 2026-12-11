@@ -1,0 +1,25 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_purge_data",
+        "label": "是否同时删除 Termix 的全部数据：",
+        "rules": [],
+        "options": [
+          {
+            "label": "保留数据（重装后数据仍在）",
+            "value": "false"
+          },
+          {
+            "label": "删除全部数据（不可恢复）",
+            "value": "true"
+          }
+        ],
+        "initValue": "false",
+        "helpText": "Termix 的数据保存在 Docker 数据卷 termix-data 中，包含服务器列表、SSH 凭据和隧道记录。选择删除后该数据卷会被一并清除，无法恢复。"
+      }
+    ]
+  }
+]

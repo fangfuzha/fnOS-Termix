@@ -1,0 +1,45 @@
+#!/bin/bash
+
+### This script is called after the user uninstalls the application.
+###
+### The uninstall wizard (wizard/uninstall) offers "delete all data".
+### The wizard field is exported as an environment variable named after
+### the field ("wizard_purge_data"); the shared fnOS template uses the
+### name "wizard_delete_data", so both are accepted.
+###
+### The Docker data volume is removed here, because the app center
+### deletes the application directory after this script runs, while the
+### volume lives outside of it in the Docker storage.  cmd/uninstall_init
+### also removes it when the flag is already visible there, so the
+### behaviour does not depend on which of the two scripts receives the
+### wizard value.
+
+log() {
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        echo "$*" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+}
+
+PURGE="false"
+for name in wizard_purge_data wizard_delete_data; do
+    value=${!name}
+    if [ -n "$value" ] && [ "$value" != "false" ]; then
+        PURGE="true"
+        break
+    fi
+done
+
+log "termix: uninstall_callback started, purge=${PURGE}"
+
+if [ "$PURGE" = "true" ] && command -v docker >/dev/null 2>&1; then
+    VOLUMES="$(docker volume ls -q --filter "label=com.docker.compose.project=termix" 2>/dev/null || true)"
+    VOLUMES="$VOLUMES $(docker volume ls -q --filter "name=^termix_termix-data$" 2>/dev/null || true)"
+    VOLUMES="$(echo $VOLUMES | tr ' ' '\n' | grep -v '^$' | sort -u)"
+    if [ -n "$VOLUMES" ]; then
+        # shellcheck disable=SC2086
+        docker volume rm $VOLUMES >/dev/null 2>&1 || true
+        log "termix: removed data volume(s): $VOLUMES"
+    fi
+fi
+
+exit 0

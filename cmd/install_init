@@ -1,0 +1,155 @@
+#!/bin/bash
+
+### This script is called before the user installs the application.
+### The app center initializes the "termix" docker project during install.
+### This clears the things that make that initialization fail:
+###
+###  1. A half-created volume.  Docker records the volume in
+###     metadata.db, so "docker volume ls" shows it and compose skips
+###     creating it, but the backing directory is missing.  The container
+###     then fails to start with:
+###       open /vol1/docker/volumes/termix_termix-data/_data:
+###       no such file or directory
+###     and the app center reports "安装时初始化docker-project失败".
+###     Such a volume is removed so compose recreates it cleanly.
+###  2. Leftover containers, network and the compose registration of a
+###     previous install (fnOS does not remove it on uninstall).
+
+COMPOSE_PROJECT="termix"
+
+# The app center always starts this project with "-p termix", so the
+# compose project label is "termix".  The old uninstall script used a bare
+# "docker compose down" inside the docker/ directory, which derives the
+# project name "docker" from the directory name and removes nothing; that
+# leftover was the reason the panel kept showing a dead termix entry.
+# To avoid touching objects of other applications, only the label
+# "termix" and objects whose compose working_dir points into this app's
+# own directory are matched.
+PROJECT_CANDIDATES="termix"
+# Compose records the directory it was started from.  The app center
+# starts the project from <app dir>/docker, so that exact value is used
+# (docker's label filter matches exact values, not prefixes).
+WORKING_DIR="${TRIM_APPDEST:-/vol1/@appcenter/${TRIM_APPNAME:-termix}}/docker"
+
+log() {
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        echo "$*" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+}
+
+
+unique_lines() {
+    tr ' ' '\n' | grep -v '^$' | sort -u
+}
+
+if command -v docker >/dev/null 2>&1; then
+    # 1) Drop volumes whose backing directory is missing.  A volume that
+    #    is registered but has no _data directory cannot be used and
+    #    blocks every container that mounts it.
+    # Only volumes that belong to this compose project are considered,
+    # so a broken volume of another application is never touched.
+    CANDIDATE_VOLUMES=""
+    for p in $PROJECT_CANDIDATES; do
+        CANDIDATE_VOLUMES="$CANDIDATE_VOLUMES $(docker volume ls -q --filter "label=com.docker.compose.project=$p" 2>/dev/null || true)"
+    done
+    CANDIDATE_VOLUMES="$CANDIDATE_VOLUMES $(docker volume ls -q --filter "name=^termix_" 2>/dev/null || true)"
+    CANDIDATE_VOLUMES=$(echo $CANDIDATE_VOLUMES | unique_lines || true)
+    BROKEN_VOLUMES=""
+    for v in $CANDIDATE_VOLUMES; do
+        MOUNTPOINT=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null || true)
+        if [ -n "$MOUNTPOINT" ] && [ ! -d "$MOUNTPOINT" ]; then
+            BROKEN_VOLUMES="$BROKEN_VOLUMES $v"
+        fi
+    done
+    BROKEN_VOLUMES=$(echo $BROKEN_VOLUMES | unique_lines || true)
+    if [ -n "$BROKEN_VOLUMES" ]; then
+        # shellcheck disable=SC2086
+        docker volume rm $BROKEN_VOLUMES >/dev/null 2>&1 || true
+        log "termix: removed broken volume(s): $BROKEN_VOLUMES"
+    fi
+
+    # 2) Leftover containers of this project.  Match the compose project
+    #    label (covers termix-ssh and guacd together) and the explicit
+    #    container_name, so a guacd container belonging to another app
+    #    is never touched.
+    CONTAINERS=""
+    for p in $PROJECT_CANDIDATES; do
+        CONTAINERS="$CONTAINERS $(docker ps -aq --filter "label=com.docker.compose.project=$p" 2>/dev/null || true)"
+        CONTAINERS="$CONTAINERS $(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$WORKING_DIR" 2>/dev/null || true)"
+    done
+    CONTAINERS="$CONTAINERS $(docker ps -aq --filter "name=^/termix-ssh$" 2>/dev/null || true)"
+    CONTAINERS=$(echo $CONTAINERS | unique_lines || true)
+    if [ -n "$CONTAINERS" ]; then
+        # shellcheck disable=SC2086
+        docker rm -f $CONTAINERS >/dev/null 2>&1 || true
+        log "termix: removed leftover containers"
+    fi
+
+    # 3) Leftover network.  A network with the same name but a different
+    #    config also aborts "docker compose up".
+    NETWORKS=""
+    for p in $PROJECT_CANDIDATES; do
+        NETWORKS="$NETWORKS $(docker network ls -q --filter "label=com.docker.compose.project=$p" 2>/dev/null || true)"
+    done
+    NETWORKS="$NETWORKS $(docker network ls -q --filter "name=^termix_termix-net$" 2>/dev/null || true)"
+    NETWORKS="$NETWORKS $(docker network ls -q --filter "name=^termix-net$" 2>/dev/null || true)"
+    NETWORKS=$(echo $NETWORKS | unique_lines || true)
+    if [ -n "$NETWORKS" ]; then
+        # shellcheck disable=SC2086
+        docker network rm $NETWORKS >/dev/null 2>&1 || true
+        log "termix: removed leftover network"
+    fi
+
+    # 4) The data volume is deliberately kept here.  install_init runs
+    #    before the install wizard exists, so there is no purge flag at
+    #    this point; a reinstall must keep the user's Termix data.
+    #    Purging is handled by cmd/uninstall_init.
+fi
+
+# 5) Drop the stale compose registration from the Docker panel config.
+#    fnOS keeps compose projects in /usr/trim/etc/dockermgr.conf as a
+#    single-line JSON document; the app center does not remove the record
+#    on uninstall, so the leftover entry blocks creating a same-named
+#    project on reinstall.
+DOCKERMGR_CONF="/usr/trim/etc/dockermgr.conf"
+if [ -f "$DOCKERMGR_CONF" ]; then
+    cp "$DOCKERMGR_CONF" "${DOCKERMGR_CONF}.bak" 2>/dev/null || true
+
+    python3 - "$DOCKERMGR_CONF" "$COMPOSE_PROJECT" <<'PYEOF' 2>/dev/null || true
+import json
+import sys
+
+path = sys.argv[1]
+project = sys.argv[2]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except (ValueError, OSError):
+    sys.exit(0)
+
+projects = data.get("projects")
+if not isinstance(projects, list):
+    sys.exit(0)
+
+def matches(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("name") == project:
+        return True
+    folder = entry.get("folder") or ""
+    return "/" + project + "/" in folder
+
+kept = [e for e in projects if not matches(e)]
+if len(kept) != len(projects):
+    data["projects"] = kept
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    except OSError:
+        pass
+PYEOF
+
+    rm -f "${DOCKERMGR_CONF}.bak" 2>/dev/null || true
+fi
+
+exit 0

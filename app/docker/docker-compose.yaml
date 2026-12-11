@@ -1,0 +1,39 @@
+services:
+  termix:
+    image: ghcr.io/termix-ssh/termix:latest
+    container_name: termix-ssh
+    restart: always
+    ports:
+      - "${wizard_default_port:-7790}:8080"
+    volumes:
+      - termix-data:/app/data
+    environment:
+      PORT: "8080"
+    depends_on:
+      - guacd
+    networks:
+      - termix-net
+
+  guacd:
+    image: guacamole/guacd:latest
+    container_name: guacd
+    restart: always
+    ports:
+      - "4822:4822"
+    networks:
+      - termix-net
+
+volumes:
+  termix-data:
+    driver: local
+
+networks:
+  termix-net:
+    driver: bridge
+    # IPv6 must be enabled on the bridge network, otherwise the container
+    # gets no IPv6 address and Docker's embedded DNS returns no AAAA
+    # record at all.  A host that only has an A record therefore can
+    # never be reached over IPv6, no matter what the client prefers.
+    # Docker assigns a ULA subnet and adds the matching ip6tables
+    # MASQUERADE rule, so outbound IPv6 works without extra setup.
+    enable_ipv6: ${wizard_default_v6:-true}

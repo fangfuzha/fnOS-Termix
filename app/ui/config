@@ -1,0 +1,18 @@
+{
+  ".url": {
+    "termix.Application": {
+      "noDisplay": false,
+      "allUsers": false,
+      "fileTypes": [],
+      "control": {
+        "accessPerm": "readonly"
+      },
+      "protocol": "http",
+      "title": "Termix-SSH",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "port": "${wizard_default_port}",
+      "url": "/"
+    }
+  }
+}

@@ -1,0 +1,154 @@
+#!/bin/bash
+
+### This script is called before the user uninstalls the application.
+###
+### It runs as root (see config/privilege) because two cleanup steps need
+### privileges a package user does not have:
+###   * /usr/trim/etc/dockermgr.conf is 0600 root:root - the Docker panel
+###     keeps its list of compose projects there, and the app center does
+###     not remove our entry on uninstall.
+###   * the dockermgr service must be restarted for it to re-read that
+###     file; it does not watch it, so a stale entry otherwise stays in
+###     the panel forever ("构建失败", "配置文件不存在").
+
+# The uninstall wizard (wizard/uninstall) offers "delete all data".
+# The wizard field is passed to this script as wizard_purge_data.
+# Unchecked (default): keep the Docker volume termix-data so reinstalling
+# restores the user's servers, credentials and tunnel history.
+# Checked: remove the volume as well (irreversible).
+# The uninstall wizard value is exported as an environment variable
+# named after the wizard field (same mechanism as the install wizard
+# fields, which are visible as wizard_default_port / wizard_default_v6
+# in the install script environment).  A second name is accepted as a
+# fallback, because the shared fnOS template calls the field
+# "wizard_delete_data".
+PURGE="false"
+for name in wizard_purge_data wizard_delete_data; do
+    value=${!name}
+    if [ -n "$value" ] && [ "$value" != "false" ]; then
+        PURGE="true"
+        PURGE_FIELD="$name"
+        break
+    fi
+done
+
+log() {
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        echo "$*" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+}
+
+# Make the decision visible in the app center log, so it is clear whether
+# the uninstall wizard value arrived.
+log "termix: uninstall_init started, wizard_purge_data=${wizard_purge_data:-<unset>} wizard_delete_data=${wizard_delete_data:-<unset>} purge=${PURGE}"
+
+# Stop and remove the Docker Compose project.
+# The app center starts the project with "-p termix", so the project name
+# must be given explicitly: a plain "docker compose down" in the docker/
+# directory derives the project name "docker" from the directory name and
+# silently removes nothing.
+COMPOSE_DIR="${TRIM_APPDEST}/docker"
+if [ -f "$COMPOSE_DIR/docker-compose.yaml" ]; then
+    cd "$COMPOSE_DIR"
+    if [ "$PURGE" = "true" ]; then
+        docker compose -p termix down -v 2>/dev/null || true
+    else
+        docker compose -p termix down 2>/dev/null || true
+    fi
+fi
+
+if command -v docker >/dev/null 2>&1; then
+    # Safety net: remove any container or network still labelled with this
+    # compose project, in case the compose file was already removed.
+    CONTAINERS=$(docker ps -aq --filter "label=com.docker.compose.project=termix" 2>/dev/null || true)
+    if [ -n "$CONTAINERS" ]; then
+        # shellcheck disable=SC2086
+        docker rm -f $CONTAINERS >/dev/null 2>&1 || true
+    fi
+    NETWORKS=$(docker network ls -q --filter "label=com.docker.compose.project=termix" 2>/dev/null || true)
+    if [ -n "$NETWORKS" ]; then
+        # shellcheck disable=SC2086
+        docker network rm $NETWORKS >/dev/null 2>&1 || true
+    fi
+
+    # Purge: remove the data volume as well.  "compose down -v" is not
+    # enough on its own, because it only removes volumes it still knows
+    # about; remove by compose label and by the "<project>_<volume>"
+    # naming scheme as well.
+    if [ "$PURGE" = "true" ]; then
+        VOLUMES=$(docker volume ls -q --filter "label=com.docker.compose.project=termix" 2>/dev/null || true)
+        VOLUMES="$VOLUMES $(docker volume ls -q --filter "name=^termix_termix-data$" 2>/dev/null || true)"
+        VOLUMES=$(echo $VOLUMES | tr ' ' '\n' | grep -v '^$' | sort -u)
+        if [ -n "$VOLUMES" ]; then
+            # shellcheck disable=SC2086
+            docker volume rm $VOLUMES >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
+# Remove the stale compose registration from the Docker panel config.
+# fnOS keeps compose projects in /usr/trim/etc/dockermgr.conf as a
+# single-line JSON document; the app center does not remove the record on
+# uninstall, so the leftover entry keeps showing up in the Docker panel
+# and blocks creating a same-named project on reinstall.
+DOCKERMGR_CONF="/usr/trim/etc/dockermgr.conf"
+CONF_CHANGED="false"
+if [ -f "$DOCKERMGR_CONF" ]; then
+    cp "$DOCKERMGR_CONF" "${DOCKERMGR_CONF}.bak" 2>/dev/null || true
+
+    python3 - "$DOCKERMGR_CONF" <<'PYEOF' 2>/dev/null || true
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except (ValueError, OSError):
+    sys.exit(0)
+
+projects = data.get("projects")
+if not isinstance(projects, list):
+    sys.exit(0)
+
+def is_termix(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("name") == "termix":
+        return True
+    folder = entry.get("folder") or ""
+    return "/termix/" in folder
+
+kept = [e for e in projects if not is_termix(e)]
+if len(kept) != len(projects):
+    data["projects"] = kept
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    except OSError:
+        pass
+PYEOF
+
+    if cmp -s "${DOCKERMGR_CONF}.bak" "$DOCKERMGR_CONF" 2>/dev/null; then
+        CONF_CHANGED="false"
+    else
+        CONF_CHANGED="true"
+    fi
+    rm -f "${DOCKERMGR_CONF}.bak" 2>/dev/null || true
+fi
+
+# The dockermgr service reads dockermgr.conf only at startup and does not
+# watch the file, so the panel would keep showing the removed project
+# until the service is restarted.  Restarting dockermgr does not touch
+# dockerd or the running containers.
+if [ "$CONF_CHANGED" = "true" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl restart dockermgr >/dev/null 2>&1 || \
+            service dockermgr restart >/dev/null 2>&1 || true
+        log "termix: restarted dockermgr so the panel re-reads the config"
+    fi
+fi
+
+log "termix: uninstall_init finished (purge=${PURGE})"
+
+exit 0

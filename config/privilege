@@ -1,0 +1,12 @@
+{
+    "defaults":
+    {
+        "run-as": "root"
+    },
+    "username": "docker-termix",
+    "groupname": "docker-termix",
+    "join-groups":
+    [
+        "docker"
+    ]
+}
