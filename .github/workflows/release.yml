@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           openssl pkey -in "$RUNNER_TEMP/developer.key" -check -noout
           openssl x509 -in "$RUNNER_TEMP/developer.crt" -checkend 0 -noout
-          if [ "$(openssl pkey -in "$RUNNER_TEMP/developer.key" -pubout)" != "$(openssl x509 -in "$RUNNER_TEMP/developer.crt" -pubout)" ]; then
+          if [ "$(openssl pkey -in "$RUNNER_TEMP/developer.key" -pubout)" != "$(openssl x509 -in "$RUNNER_TEMP/developer.crt" -noout -pubkey)" ]; then
             echo "::error::Private key and certificate do not match"
             exit 1
           fi
